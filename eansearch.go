@@ -1,4 +1,15 @@
 // Package eansearch is a Go module for EAN, GTIN and ISBN name lookup and validation
+// using the EAN-Search.org API.
+//
+// The API introduction at https://www.ean-search.org/ean-api-intro.html describes
+// all API operations, with examples in other languages.
+//
+// [BarcodePrefixSearch] lists all products whose EAN starts with a given prefix,
+// e.g. all products of one manufacturer. How prefix searches work is explained at
+// https://www.ean-search.org/blog/ean-prefix-search.html
+//
+// Libraries for Python, Rust, Java and other languages are listed at
+// https://www.ean-search.org/ean-libraries.html
 package eansearch
 
 import (
@@ -6,13 +17,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Language codes for the preferred language of product names
@@ -62,51 +74,61 @@ type ExtProduct struct {
 	IssuingCountry   string
 }
 
+// Deprecated: ProductOrError is no longer used by this package and will be removed in a future major version.
 type ProductOrError struct {
 	Product
 	Error string
 }
 
+// Deprecated: ExtProductOrError is no longer used by this package and will be removed in a future major version.
 type ExtProductOrError struct {
 	ExtProduct
 	Error string
 }
 
+// Deprecated: Checksum is no longer used by this package and will be removed in a future major version.
 type Checksum struct {
 	Ean   string
 	Valid string
 }
 
+// Deprecated: ChecksumOrError is no longer used by this package and will be removed in a future major version.
 type ChecksumOrError struct {
 	Checksum
 	Error string
 }
 
+// Image holds a barcode image returned by the API, base64 encoded
 type Image struct {
 	Ean     string
 	Barcode string
 }
 
+// Deprecated: ImageOrError is no longer used by this package and will be removed in a future major version.
 type ImageOrError struct {
 	Image
 	Error string
 }
 
+// AsinLookup holds the result of an ASIN lookup
 type AsinLookup struct {
 	Ean  string
 	Asin string
 }
 
+// Deprecated: AsinOrError is no longer used by this package and will be removed in a future major version.
 type AsinOrError struct {
 	AsinLookup
 	Error string
 }
 
+// LccnLookup holds the result of an LCCN lookup
 type LccnLookup struct {
 	Ean  string
 	Lccn string
 }
 
+// Deprecated: LccnOrError is no longer used by this package and will be removed in a future major version.
 type LccnOrError struct {
 	LccnLookup
 	Error string
@@ -172,7 +194,8 @@ var token string
 
 const baseURL string = "https://api.ean-search.org/api?format=json&token="
 
-const userAgent string = "go-eansearch/1.0"
+// userAgent identifies this library to the API, keep the version in step with the release tag
+const userAgent string = "go-eansearch/1.8.0"
 
 var client = http.Client{Timeout: 180 * time.Second}
 
@@ -205,7 +228,7 @@ func callAPI(op string, tries uint) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		body, err := ioutil.ReadAll(res.Body)
+		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if res.StatusCode == http.StatusTooManyRequests && tries < MaxApiTries {
 			time.Sleep(retryDelay)
@@ -286,6 +309,17 @@ func ISBNLookup(isbn string) ([]Product, error) {
 	return []Product{p.product()}, nil
 }
 
+// minQueryLength is the shortest product name or EAN prefix the API accepts
+const minQueryLength = 2
+
+// checkLength rejects queries the API would refuse, so they don't cost an API credit
+func checkLength(what, q string) error {
+	if utf8.RuneCountInString(strings.TrimSpace(q)) < minQueryLength {
+		return fmt.Errorf("%s too short (at least %d characters)", what, minQueryLength)
+	}
+	return nil
+}
+
 // callAPIList calls a search operation and returns one page of results and if there are more pages.
 // A search without results returns an empty list and no error.
 func callAPIList(op string, page uint, lang uint, tries uint) ([]Product, bool, error) {
@@ -312,23 +346,36 @@ func callAPIList(op string, page uint, lang uint, tries uint) ([]Product, bool, 
 	return products, bool(list.MoreProducts), nil
 }
 
-// BarcodePrefixSearch finds all EANs starting with a certain prefix
+// BarcodePrefixSearch finds all EANs starting with a certain prefix.
+// See https://www.ean-search.org/blog/ean-prefix-search.html for how to choose a prefix.
 func BarcodePrefixSearch(prefix string, page uint, lang uint) ([]Product, bool, error) {
+	if err := checkLength("EAN prefix", prefix); err != nil {
+		return nil, false, err
+	}
 	return callAPIList("&op=barcode-prefix-search&prefix="+url.QueryEscape(prefix), page, lang, 1)
 }
 
 // ProductSearch searches for products by name (exact)
 func ProductSearch(name string, page uint, lang uint) ([]Product, bool, error) {
+	if err := checkLength("product name", name); err != nil {
+		return nil, false, err
+	}
 	return callAPIList("&op=product-search&name="+url.QueryEscape(name), page, lang, 1)
 }
 
 // SimilarProductSearch searches for products by name (similar name is also ok)
 func SimilarProductSearch(name string, page uint, lang uint) ([]Product, bool, error) {
+	if err := checkLength("product name", name); err != nil {
+		return nil, false, err
+	}
 	return callAPIList("&op=similar-product-search&name="+url.QueryEscape(name), page, lang, 1)
 }
 
-// CategorySearch searches for products by category and name
+// CategorySearch searches for products by category and name, the name is required by the API
 func CategorySearch(category uint, name string, page uint, lang uint) ([]Product, bool, error) {
+	if err := checkLength("product name", name); err != nil {
+		return nil, false, err
+	}
 	return callAPIList("&op=category-search&category="+fmt.Sprint(category)+"&name="+url.QueryEscape(name), page, lang, 1)
 }
 
@@ -363,83 +410,39 @@ func BarcodeImage(ean string) ([]byte, error) {
 
 // FindAsinForEan finds the Amazon ASIN for an EAN or ISBN-13 barcode
 func FindAsinForEan(ean string) (string, error) {
-	body, err := callAPI("&op=asin-for-ean-lookup&ean="+url.QueryEscape(ean), 1)
-	if err != nil {
+	var result AsinLookup
+	if err := callAPIFirst("&op=asin-for-ean-lookup&ean="+url.QueryEscape(ean), &result); err != nil {
 		return "", err
 	}
-
-	var result []AsinOrError
-	err = json.Unmarshal(body, &result)
-	if err != nil {
-		return "", err
-	}
-	if len(result) > 0 && result[0].Error == "" {
-		return result[0].Asin, nil
-	} else if len(result) > 0 {
-		return "", errors.New(result[0].Error)
-	}
-	return "", errors.New("API error")
+	return result.Asin, nil
 }
 
 // FindEanForAsin finds the EAN barcode for an Amazon ASIN
 func FindEanForAsin(asin string) (string, error) {
-	body, err := callAPI("&op=ean-for-asin-lookup&asin="+url.QueryEscape(asin), 1)
-	if err != nil {
+	var result AsinLookup
+	if err := callAPIFirst("&op=ean-for-asin-lookup&asin="+url.QueryEscape(asin), &result); err != nil {
 		return "", err
 	}
-
-	var result []AsinOrError
-	err = json.Unmarshal(body, &result)
-	if err != nil {
-		return "", err
-	}
-	if len(result) > 0 && result[0].Error == "" {
-		return result[0].Ean, nil
-	} else if len(result) > 0 {
-		return "", errors.New(result[0].Error)
-	}
-	return "", errors.New("API error")
+	return result.Ean, nil
 }
 
 // FindLccnForEan finds the Library of Congress Control Number (LCCN) for an EAN or ISBN-13 barcode
 func FindLccnForEan(ean string) (string, error) {
-	body, err := callAPI("&op=lccn-for-ean-lookup&ean="+url.QueryEscape(ean), 1)
-	if err != nil {
+	var result LccnLookup
+	if err := callAPIFirst("&op=lccn-for-ean-lookup&ean="+url.QueryEscape(ean), &result); err != nil {
 		return "", err
 	}
-
-	var result []LccnOrError
-	err = json.Unmarshal(body, &result)
-	if err != nil {
-		return "", err
-	}
-	if len(result) > 0 && result[0].Error == "" {
-		return result[0].Lccn, nil
-	} else if len(result) > 0 {
-		return "", errors.New(result[0].Error)
-	}
-	return "", errors.New("API error")
+	return result.Lccn, nil
 }
 
 // FindEanForLccn finds the EAN barcode for a Library of Congress Control Number (LCCN)
 // There can be multiple EANs for one LCCN, this returns the first one found.
 func FindEanForLccn(lccn string) (string, error) {
-	body, err := callAPI("&op=ean-for-lccn-lookup&lccn="+url.QueryEscape(lccn), 1)
-	if err != nil {
+	var result LccnLookup
+	if err := callAPIFirst("&op=ean-for-lccn-lookup&lccn="+url.QueryEscape(lccn), &result); err != nil {
 		return "", err
 	}
-
-	var result []LccnOrError
-	err = json.Unmarshal(body, &result)
-	if err != nil {
-		return "", err
-	}
-	if len(result) > 0 && result[0].Error == "" {
-		return result[0].Ean, nil
-	} else if len(result) > 0 {
-		return "", errors.New(result[0].Error)
-	}
-	return "", errors.New("API error")
+	return result.Ean, nil
 }
 
 // CreditsRemaining returns the number of remaining API credits

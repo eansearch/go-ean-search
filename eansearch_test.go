@@ -108,7 +108,7 @@ func TestAsinLccnLookups(t *testing.T) {
 	if !strings.Contains(f.lastURL, "op=asin-for-ean-lookup&ean=9781119578888") {
 		t.Errorf("unexpected URL %s", f.lastURL)
 	}
-	if f.userAgent != "go-eansearch/1.0" {
+	if f.userAgent != userAgent {
 		t.Errorf("unexpected user agent %q", f.userAgent)
 	}
 	if ean, err := FindEanForAsin("1119578884"); err != nil || ean != "9781119578888" {
@@ -204,7 +204,7 @@ func TestNetworkError(t *testing.T) {
 	if _, err := ISBNLookup("1119578884"); err == nil {
 		t.Errorf("ISBNLookup(): network error not returned")
 	}
-	if _, _, err := ProductSearch("x", 0, English); err == nil {
+	if _, _, err := ProductSearch("xy", 0, English); err == nil {
 		t.Errorf("ProductSearch(): network error not returned")
 	}
 	if _, err := IssuingCountryLookup("1"); err == nil {
@@ -223,7 +223,7 @@ func TestSearchResults(t *testing.T) {
 
 	// no results is not an error
 	useFakeAPI(`{"page":0,"moreproducts":false,"totalproducts":0,"productlist":[]}`)
-	if list, more, err := ProductSearch("x", 0, English); err != nil || len(list) != 0 || more {
+	if list, more, err := ProductSearch("xy", 0, English); err != nil || len(list) != 0 || more {
 		t.Errorf("empty search = %v, %v, %v", list, more, err)
 	}
 	// API errors, as list or as object
@@ -239,7 +239,7 @@ func TestSearchResults(t *testing.T) {
 	}
 	// numbers and flags may be sent as strings or left empty
 	useFakeAPI(`{"page":"0","moreproducts":"1","totalproducts":"12","productlist":[{"ean":"1","name":"n","categoryId":20,"categoryName":""}]}`)
-	if list, more, err := ProductSearch("x", 0, English); err != nil || len(list) != 1 || !more || list[0].CategoryID != 20 {
+	if list, more, err := ProductSearch("xy", 0, English); err != nil || len(list) != 1 || !more || list[0].CategoryID != 20 {
 		t.Errorf("search = %v, %v, %v", list, more, err)
 	}
 	useFakeAPI(`[{"ean":"1","name":"n","categoryId":"","categoryName":"","googleCategoryId":"","issuingCountry":"UK"}]`)
@@ -252,7 +252,7 @@ func TestRetriesAndBodies(t *testing.T) {
 	defer func() { client.Transport = nil }()
 
 	f := useFakeAPI(``, 429, 429, 429, 429, 429)
-	if _, _, err := ProductSearch("x", 0, English); err == nil || f.calls != int(MaxApiTries) {
+	if _, _, err := ProductSearch("xy", 0, English); err == nil || f.calls != int(MaxApiTries) {
 		t.Errorf("expected failure after %d calls, got %d calls, err %v", MaxApiTries, f.calls, err)
 	}
 	if f.closed != f.calls {
@@ -317,5 +317,46 @@ func TestVerifyChecksumAndImage(t *testing.T) {
 	useFakeAPI(`[{"ean":"5099750442227","issuingCountry":"UK"}]`)
 	if c, err := IssuingCountryLookup("5099750442227"); err != nil || c != "UK" {
 		t.Errorf("IssuingCountryLookup() = %q, %v", c, err)
+	}
+}
+
+func TestQueryLength(t *testing.T) {
+	defer func() { client.Transport = nil }()
+
+	f := useFakeAPI(`{"productlist":[]}`)
+	if _, _, err := ProductSearch("x", 0, English); err == nil {
+		t.Errorf("ProductSearch(): short name not rejected")
+	}
+	if _, _, err := SimilarProductSearch(" ", 0, English); err == nil {
+		t.Errorf("SimilarProductSearch(): blank name not rejected")
+	}
+	if _, _, err := CategorySearch(45, "", 0, English); err == nil {
+		t.Errorf("CategorySearch(): empty name not rejected")
+	}
+	if _, _, err := BarcodePrefixSearch("4", 0, English); err == nil {
+		t.Errorf("BarcodePrefixSearch(): short prefix not rejected")
+	}
+	if f.calls != 0 {
+		t.Errorf("rejected queries sent %d API calls", f.calls)
+	}
+	if _, _, err := CategorySearch(45, "ab", 0, English); err != nil || f.calls != 1 {
+		t.Errorf("CategorySearch() with 2 characters: %v, %d calls", err, f.calls)
+	}
+	if _, _, err := ProductSearch("äö", 0, English); err != nil {
+		t.Errorf("ProductSearch(): 2 non-ASCII characters rejected: %v", err)
+	}
+}
+
+func TestAsinLccnErrorObject(t *testing.T) {
+	defer func() { client.Transport = nil }()
+
+	useFakeAPI(`{"error":"Invalid token"}`)
+	for name, fn := range map[string]func(string) (string, error){
+		"FindAsinForEan": FindAsinForEan, "FindEanForAsin": FindEanForAsin,
+		"FindLccnForEan": FindLccnForEan, "FindEanForLccn": FindEanForLccn,
+	} {
+		if _, err := fn("1"); err == nil || err.Error() != "Invalid token" {
+			t.Errorf("%s(): API error not returned: %v", name, err)
+		}
 	}
 }

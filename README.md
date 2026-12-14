@@ -2,6 +2,9 @@
 
 A Go module for EAN, GTIN and ISBN name lookup and validation using the API on https://www.ean-search.org
 
+All API operations, with examples in other languages, are described in the [API introduction](https://www.ean-search.org/ean-api-intro.html).
+`BarcodePrefixSearch()` finds all products whose EAN starts with a given prefix, e.g. all products of one manufacturer: see [how EAN prefix search works](https://www.ean-search.org/blog/ean-prefix-search.html).
+
 ```go
 package main
 
@@ -155,3 +158,6 @@ func main() {
         }
 
 }
+```
+
+Also available for Python, Rust, Java and many other languages: see the [EAN-Search API libraries](https://www.ean-search.org/ean-libraries.html).
